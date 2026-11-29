@@ -12,6 +12,9 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from std_msgs.msg import String
+from std_msgs.msg import Int32
+from sensor_msgs.msg import Image
+from rclpy.qos import qos_profile_sensor_data
 
 from controller_pkg.driving import teleport, DEFAULT_SPAWN_HEIGHT
 
@@ -19,11 +22,12 @@ FIRST_STATE = 'SIGN1' # For starting at TELEPORT points. Set to SIGN1 for regula
 
 # ---------------- Timings (seconds of sim time) ----------------
 STARTUP_WAIT = 2.5   # wait after launch before starting the timer
-READ_TIME = 0.25 # seconds to pause and read signs
+READ_TIME = 1.5 # seconds to pause and read signs
+TERMINATION_WAIT = 2.0  # Wait after reading final sign to terminate program
+DETECTOR_TIMEOUT = 20.0 # Allows robot to run without sign reading in case the detector crashes
 
 # ---------------- Team info ----------------
-TEAM_NAME = 'Team11'
-TEAM_PASSWORD = 'MarLau'
+from controller_pkg.team_info import TEAM_NAME, TEAM_PASSWORD
 
 # ---------------- Teleport poses ----------------
 # (x [m], y [m], yaw [rad]) - recorded 2026-11-26 with `gz model -m my_robot -p`
@@ -68,10 +72,16 @@ class StateMachineNode(Node):
         self.cmd_vel_publisher = self.create_publisher(Twist, '/cmd_vel', 10)
         self.camera_select_publisher = self.create_publisher(String, '/camera_select', 10)
         self.score_publisher = self.create_publisher(String, '/score_tracker', 10)
+        self.sign_done_publisher = self.create_publisher(Int32, '/sign_done', 10)
+        self.detector_subscriber = self.create_subscription(
+            Image, '/clue_detector/debug_image', 
+            self.detector_image_callback, qos_profile_sensor_data)
 
         # State machine bookkeeping
         self.state = 'STARTUP'
         self.state_start_time = self.get_clock().now()   # sim time, because use_sim_time is on
+        self.timer_stopped = False
+        self.detector_ready = False
 
         # Control loop: runs every CONTROL_PERIOD seconds of sim time
         self.control_timer = self.create_timer(CONTROL_PERIOD, self.control_loop)
@@ -98,6 +108,17 @@ class StateMachineNode(Node):
         """
         #New Twist() messages already have all 0s
         self.cmd_vel_publisher.publish(Twist())
+
+    def send_sign_done(self, clue_number):
+        sign_read = Int32()
+        sign_read.data = int(clue_number)
+        self.sign_done_publisher.publish(sign_read)
+        self.get_logger().info('Finished reading sign ' + str(clue_number))
+
+    def detector_image_callback(self, msg):
+        if not self.detector_ready:
+            self.detector_ready = True
+            self.get_logger().info('Dector is ready')
 
     def select_camera(self, camera_name):
         """
@@ -177,7 +198,9 @@ class StateMachineNode(Node):
         """
         if self.state == 'STARTUP':
             # Wait so publishers finish connecting, then start the run
-            if self.time_in_state() >= STARTUP_WAIT:
+            if self.time_in_state() >= STARTUP_WAIT and self.detector_ready or self.time_in_state() >= DETECTOR_TIMEOUT:
+                if not self.detector_ready:
+                    self.get_logger().warn('Detector not ready, starting anyway')
                 self.start_timer()
                 self.select_camera('front')
                 self.change_state(FIRST_STATE)
@@ -191,6 +214,7 @@ class StateMachineNode(Node):
                 self.stop()
 
             else:
+                self.send_sign_done(1)
                 self.select_camera('front')
                 self.change_state('SIGN2')
 
@@ -205,6 +229,7 @@ class StateMachineNode(Node):
                 self.stop()
 
             else:
+                self.send_sign_done(2)
                 self.select_camera('right')
                 self.change_state('SIGN3')
 
@@ -219,6 +244,7 @@ class StateMachineNode(Node):
                 self.stop()
 
             else:
+                self.send_sign_done(3)
                 self.change_state('TELEPORT1')
 
         # ------------------------------------------- #
@@ -245,6 +271,7 @@ class StateMachineNode(Node):
                 self.stop()
 
             else:
+                self.send_sign_done(4)
                 self.select_camera('left')
                 self.change_state('SIGN6')
 
@@ -259,6 +286,7 @@ class StateMachineNode(Node):
                 self.stop()
 
             else:
+                self.send_sign_done(6)
                 self.select_camera('back')
                 self.change_state('SIGN5')
 
@@ -278,6 +306,7 @@ class StateMachineNode(Node):
                 self.stop()
 
             else:
+                self.send_sign_done(5)
                 self.change_state('TELEPORT2')
 
         # ------------------------------------------- #
@@ -304,6 +333,7 @@ class StateMachineNode(Node):
                 self.stop()
 
             else:
+                self.send_sign_done(7)
                 self.change_state('TUNNEL')
 
         # ------------------------------------------- #
@@ -394,18 +424,30 @@ class StateMachineNode(Node):
                 self.drive(linv, angv)
 
             else:
-                self.change_state('DONE')
-                self.stop_timer()
+                self.change_state('SIGN8')
 
+        # ------------------------------------------- #
+
+        elif self.state == "SIGN8":
+
+            if self.time_in_state() < READ_TIME:
+                self.stop()                
+
+            else:
+                self.send_sign_done(8)
+                self.change_state("DONE")
 
         # ------------------------------------------- #
         
         elif self.state == 'DONE':
-            # Run is over. Keep the robot still and do nothing else.
-            self.stop()
+            # Run is over. Keep the robot still and do nothing else until termination
 
-        else:
-            self.get_logger().warn('Unknown state: ' + self.state)
+            if self.time_in_state() < TERMINATION_WAIT:
+                self.stop()
+            
+            elif not self.timer_stopped:
+                self.stop_timer()
+                self.timer_stopped = True
 
 
 def main(args=None):
