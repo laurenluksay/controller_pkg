@@ -10,9 +10,13 @@ Publishes:
     /clue_detector/board_image (sensor_msgs/Image) - the detected board's grey middle,
                                                      straightened to a flat 600 x 400 picture
                                                      (only published when a board is found)
+    /clue_detector/slots_image (sensor_msgs/Image) - the straightened board with its character
+                                                     slots drawn on it: green = letter,
+                                                     red = empty slot
+                                                     (only published when a board is found)
 
-The detection and straightening live in clue_detection.py
-(detect_board, straighten_board).
+The detection, straightening and character splitting live in clue_detection.py
+(detect_board, straighten_board, split_characters).
 """
 
 import cv2
@@ -23,7 +27,8 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
-from controller_pkg.clue_detection import detect_board, straighten_board
+from controller_pkg.clue_detection import (detect_board, straighten_board,
+                                           split_characters)
 
 
 # Smallest board outline area (pixels) worth reading, for each camera.
@@ -39,6 +44,25 @@ MIN_BOARD_AREA_BY_CAMERA = {
 
 # The camera selector starts on the front camera, so we do too
 STARTING_CAMERA = 'front'
+
+# Slot box colours on the slots debug picture (BGR)
+LETTER_BOX_COLOUR = (0, 200, 0)     # green = slot has a letter
+EMPTY_BOX_COLOUR = (0, 0, 255)      # red = empty slot (space or unused)
+
+
+def draw_slot_boxes(board_bgr, line):
+    """
+    Input:  a straightened board image (drawn on in place) and one line dictionary
+            from split_characters ('boxes' and 'has_letter').
+    Output: none - draws a green box for each letter slot, red for each empty one.
+    """
+    for slot_number in range(len(line['boxes'])):
+        left, top, right, bottom = line['boxes'][slot_number]
+        if line['has_letter'][slot_number]:
+            colour = LETTER_BOX_COLOUR
+        else:
+            colour = EMPTY_BOX_COLOUR
+        cv2.rectangle(board_bgr, (left, top), (right - 1, bottom - 1), colour, 1)
 
 
 class ClueDetectorNode(Node):
@@ -68,6 +92,11 @@ class ClueDetectorNode(Node):
         self.board_image_publisher = self.create_publisher(
             Image, '/clue_detector/board_image', 10)
 
+        # Straightened board with the character slots drawn on it, to check the
+        # character splitting live
+        self.slots_image_publisher = self.create_publisher(
+            Image, '/clue_detector/slots_image', 10)
+
         self.get_logger().info('Clue detector started, assuming "' +
                                self.current_camera + '" camera')
 
@@ -81,7 +110,7 @@ class ClueDetectorNode(Node):
 
     def image_callback(self, image_message):
         """Runs once per camera frame: find the board, publish the debug picture and,
-        if a board was found, the straightened board."""
+        if a board was found, the straightened board and its character slots."""
         # 1. ROS Image -> OpenCV image (BGR, like cv2.imread gives)
         photo_bgr = self.bridge.imgmsg_to_cv2(image_message, desired_encoding='bgr8')
 
@@ -111,6 +140,15 @@ class ClueDetectorNode(Node):
             board_message = self.bridge.cv2_to_imgmsg(straight_board, encoding='bgr8')
             board_message.header = image_message.header
             self.board_image_publisher.publish(board_message)
+
+            # Split the board into character slots and publish a picture of the slots
+            top_line, bottom_line = split_characters(straight_board)
+            slots_image = straight_board.copy()
+            draw_slot_boxes(slots_image, top_line)
+            draw_slot_boxes(slots_image, bottom_line)
+            slots_message = self.bridge.cv2_to_imgmsg(slots_image, encoding='bgr8')
+            slots_message.header = image_message.header
+            self.slots_image_publisher.publish(slots_message)
 
         cv2.putText(debug_image, 'camera: ' + self.current_camera, (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)

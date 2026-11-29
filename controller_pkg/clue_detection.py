@@ -1,12 +1,14 @@
 """
-clue_detection.py - finds the clue board in a camera image and straightens it.
+clue_detection.py - finds the clue board in a camera image, straightens it,
+and cuts it into one small image per character.
 
 This is NOT a ROS node. It's a plain Python module with the detection functions
-(tested on saved photos with tools/contour_test.py), so the clue detector node
-can import them and stay short.
+(tested on saved photos with tools/contour_test.py, tools/straighten_test.py and
+tools/split_test.py), so the clue detector node can import them and stay short.
 
 Usage from a node in this package:
-    from controller_pkg.clue_detection import detect_board, straighten_board
+    from controller_pkg.clue_detection import (detect_board, straighten_board,
+                                               split_characters)
 
 Main functions:
     detect_board(photo_bgr, min_board_area) -> 4 ordered corners of the board's
@@ -14,6 +16,10 @@ Main functions:
 
     straighten_board(photo_bgr, ordered_corners) -> a flat, straight-on picture
     of the grey middle, always BOARD_IMAGE_WIDTH x BOARD_IMAGE_HEIGHT pixels.
+
+    split_characters(board_bgr) -> the top line (clue type) and bottom line
+    (clue value) of a straightened board, each cut into fixed-width character
+    slots, with a True/False "has a letter" flag for every slot.
 """
 
 import cv2
@@ -41,8 +47,54 @@ EDGE_MARGIN = 5
 # Size of the straightened board picture, in pixels.
 # The grey middle (clue banner) is 0.15 m x 0.10 m in Miti's clue board model,
 # so the picture keeps the same 3 : 2 shape (600 / 400 = 0.15 / 0.10).
+# Miti's banner images are also 600 x 400, so text positions match 1 : 1.
 BOARD_IMAGE_WIDTH = 600
 BOARD_IMAGE_HEIGHT = 400
+
+# ---------------------------------------------------------------------------
+# Character splitting constants.
+# Text layout from Miti's clueboard_generator.py: monospace font (UbuntuMono),
+# top line drawn at x = 250, bottom line at x = 30. Measured on a clean
+# generated banner and on our 7 straightened boards (2026-11-28).
+# ---------------------------------------------------------------------------
+
+# Colour range of the blue letters on the straightened board. Wider than the
+# border range above, because letters on small/far boards are blurred into the
+# grey background and look paler. The grey background has saturation ~0.
+LETTER_BLUE_LOWER = np.array([100, 50, 30])
+LETTER_BLUE_UPPER = np.array([140, 255, 255])
+
+# Width of one character slot in pixels (measured ~50.5 px; kept as a decimal so
+# the slots don't drift - rounding to 50 would be ~5 px off by the 11th slot).
+CHARACTER_SLOT_WIDTH = 50.5
+
+# Where each line's first slot starts (x), before the per-image adjustment.
+TOP_LINE_START_X = 250
+BOTTOM_LINE_START_X = 30
+
+# Number of slots per line. Top: longest clue type is 6 letters (VICTIM, MOTIVE,
+# WEAPON, BANDIT). Bottom: clue values are at most 11 characters this term
+# (confirmed by Miti 2026-11-28).
+TOP_LINE_SLOT_COUNT = 6
+BOTTOM_LINE_SLOT_COUNT = 11
+
+# Rows (y) to cut out for each line: (first row, row after the last).
+# Letters measured at y ~42-116 (top) and ~268-340 (bottom, Q tail to ~353),
+# with some margin added.
+TOP_LINE_Y_RANGE = (30, 130)
+BOTTOM_LINE_Y_RANGE = (255, 360)
+
+# Per-image grid adjustment: try moving the whole grid up to this many pixels
+# left or right, and keep the position whose slot edges cross the least blue.
+MAX_GRID_SHIFT = 10
+
+# When scoring a grid position, count blue pixels within this many columns
+# on each side of every slot edge.
+SLOT_EDGE_HALF_WIDTH = 2
+
+# A slot counts as "has a letter" if at least this fraction of its pixels are
+# blue. Measured: letters 0.13-0.47, empty slots 0.00-0.012.
+MIN_LETTER_FRACTION = 0.03
 
 
 def find_blue_contours(photo_bgr):
@@ -221,3 +273,151 @@ def detect_board(photo_bgr, min_board_area):
         return None, board_contour
     ordered_corners = order_corners(corners)
     return ordered_corners, board_contour
+
+
+# ---------------------------------------------------------------------------
+# Character splitting
+# ---------------------------------------------------------------------------
+
+def find_letter_mask(board_bgr):
+    """
+    Input:  a straightened board (BGR, 600 x 400).
+    Output: black-and-white mask, same size: 255 where a pixel is letter-blue,
+            0 elsewhere (grey background, black drawing, red logo).
+    """
+    board_hsv = cv2.cvtColor(board_bgr, cv2.COLOR_BGR2HSV)
+    letter_mask = cv2.inRange(board_hsv, LETTER_BLUE_LOWER, LETTER_BLUE_UPPER)
+    return letter_mask
+
+
+def get_slot_edges(start_x, slot_count):
+    """
+    Input:  x where the first slot starts (pixels), and how many slots.
+    Output: list of slot_count + 1 whole-number x positions: the left edge of
+            every slot, then the right edge of the last one.
+            Slot k runs from edges[k] to edges[k + 1].
+    """
+    slot_edges = []
+    for slot_number in range(slot_count + 1):
+        edge_x = start_x + CHARACTER_SLOT_WIDTH * slot_number
+        slot_edges.append(int(round(edge_x)))
+    return slot_edges
+
+
+def find_best_start_x(line_mask, usual_start_x, slot_count):
+    """
+    Fine-tunes where the grid starts for this one image, so the slot edges fall
+    in the gaps between letters (small corner errors can shift the text a few px).
+
+    Inputs:
+        line_mask     - letter mask of one text line only (a horizontal strip)
+        usual_start_x - where this line's first slot normally starts
+        slot_count    - how many slots the line has
+    Output: the best start x (whole number of pixels).
+    """
+    line_width = line_mask.shape[1]
+
+    # How many blue pixels are in each column of the strip (one number per x)
+    blue_count_per_column = np.count_nonzero(line_mask, axis=0)
+
+    best_start_x = usual_start_x
+    lowest_blue_on_edges = None
+
+    # Try every grid position from MAX_GRID_SHIFT px left to MAX_GRID_SHIFT px right
+    for shift in range(-MAX_GRID_SHIFT, MAX_GRID_SHIFT + 1):
+        start_x = usual_start_x + shift
+        slot_edges = get_slot_edges(start_x, slot_count)
+
+        # Score: total blue pixels in a thin band around every slot edge.
+        # Low score = the edges cut through gaps, not through letters.
+        blue_on_edges = 0
+        for edge_x in slot_edges:
+            band_left = max(edge_x - SLOT_EDGE_HALF_WIDTH, 0)
+            band_right = min(edge_x + SLOT_EDGE_HALF_WIDTH + 1, line_width)
+            if band_left < band_right:
+                blue_on_edges += blue_count_per_column[band_left:band_right].sum()
+
+        # Keep the lowest score. On a tie, keep the smaller shift (closer to usual).
+        is_first_try = lowest_blue_on_edges is None
+        if is_first_try or blue_on_edges < lowest_blue_on_edges:
+            best_start_x = start_x
+            lowest_blue_on_edges = blue_on_edges
+        elif blue_on_edges == lowest_blue_on_edges:
+            if abs(shift) < abs(best_start_x - usual_start_x):
+                best_start_x = start_x
+
+    return best_start_x
+
+
+def cut_line_into_slots(board_bgr, letter_mask, line_y_range, usual_start_x,
+                        slot_count):
+    """
+    Cuts one text line of the board into fixed-width character slots.
+
+    Inputs:
+        board_bgr     - straightened board (BGR)
+        letter_mask   - find_letter_mask(board_bgr)
+        line_y_range  - (first row, row after the last) of this line
+        usual_start_x - where this line's first slot normally starts
+        slot_count    - how many slots to cut
+    Output: a dictionary with
+        'images'     - list of slot_count BGR images (one per slot, left to right)
+        'has_letter' - list of slot_count True/False (False = space or unused)
+        'boxes'      - list of (left, top, right, bottom) pixel boxes, for drawing
+        'start_x'    - where the grid ended up starting
+    """
+    line_top, line_bottom = line_y_range
+    line_mask = letter_mask[line_top:line_bottom, :]
+
+    # 1. Fine-tune where the grid starts for this image
+    start_x = find_best_start_x(line_mask, usual_start_x, slot_count)
+    slot_edges = get_slot_edges(start_x, slot_count)
+
+    slot_images = []
+    slot_has_letter = []
+    slot_boxes = []
+
+    # 2. Cut out each slot and check whether it contains a letter
+    for slot_number in range(slot_count):
+        slot_left = max(slot_edges[slot_number], 0)
+        slot_right = min(slot_edges[slot_number + 1], board_bgr.shape[1])
+
+        slot_image = board_bgr[line_top:line_bottom, slot_left:slot_right]
+        slot_mask = line_mask[:, slot_left:slot_right]
+
+        if slot_mask.size > 0:
+            blue_fraction = np.count_nonzero(slot_mask) / slot_mask.size
+        else:
+            blue_fraction = 0.0
+        has_letter = blue_fraction >= MIN_LETTER_FRACTION
+
+        slot_images.append(slot_image)
+        slot_has_letter.append(has_letter)
+        slot_boxes.append((slot_left, line_top, slot_right, line_bottom))
+
+    return {
+        'images': slot_images,
+        'has_letter': slot_has_letter,
+        'boxes': slot_boxes,
+        'start_x': start_x,
+    }
+
+
+def split_characters(board_bgr):
+    """
+    Cuts a straightened board into one image per character slot.
+
+    Input:  straightened board from straighten_board (BGR, 600 x 400).
+    Output: (top_line, bottom_line)
+        top_line    - clue type (SIZE, VICTIM, ...), TOP_LINE_SLOT_COUNT slots
+        bottom_line - clue value, BOTTOM_LINE_SLOT_COUNT slots
+        Each is a dictionary as returned by cut_line_into_slots:
+        'images', 'has_letter', 'boxes', 'start_x'.
+    """
+    letter_mask = find_letter_mask(board_bgr)
+
+    top_line = cut_line_into_slots(board_bgr, letter_mask, TOP_LINE_Y_RANGE,
+                                   TOP_LINE_START_X, TOP_LINE_SLOT_COUNT)
+    bottom_line = cut_line_into_slots(board_bgr, letter_mask, BOTTOM_LINE_Y_RANGE,
+                                      BOTTOM_LINE_START_X, BOTTOM_LINE_SLOT_COUNT)
+    return top_line, bottom_line
