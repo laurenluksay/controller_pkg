@@ -48,7 +48,7 @@ SIGN_6_DRIVE = (0.6, 0.0, 5.4) # y=1.5 -> y=-1.7
 SIGN_5_DRIVE_1 = (0.5, 0.0, 1.2) # y=-1.7 -> y=-2.2
 SIGN_5_DRIVE_2 = (0.0, math.pi/4, 0.8) # Turn to Sign 5
 SIGN_7_DRIVE = (0.0, 0.0, 1.0) # Turn to Sign 7
-TUNNEL_TURN = (0.0, -math.pi/8, 2.1575) #Turn Back to Tunnel
+TUNNEL_TURN = (0.0, -math.pi/8, 2.15) #Turn Back to Tunnel
 
 # ---------------- Mountain Drive Segments ----------------
 #Format: (Linear {m/s}, Angular {rad/s}, time {s})
@@ -59,8 +59,8 @@ APEX2_DRIVE = (1.0, 0.0, 2.15)
 APEX2_TURN = (0.5, math.pi/2, 0.96)
 APEX3_DRIVE = (1.0, 0.0, 1.45)
 APEX3_TURN = (0.5, math.pi/2, 0.9)
-APEX4_DRIVE = (1.0, 0.0, 1.25)
-TOP_TURN = (0.5, math.pi/2, 1.125)
+APEX4_DRIVE = (1.0, 0.0, 1.2)
+TOP_TURN = (0.5, math.pi/2, 1.15)
 TOP_APPROACH = (0.5, 0.0, 0.85)
 
 class StateMachineNode(Node):
