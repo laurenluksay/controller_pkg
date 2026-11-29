@@ -74,6 +74,13 @@ READ_TEXT_COLOUR = (0, 0, 255)      # red = character the CNN read
 DEFAULT_MODEL_PATH = os.path.expanduser(
     '~/2026_competition_ws/src/controller_pkg/models/clue_cnn.keras')
 
+# If the CNN is less sure than this about a slot, treat the slot as empty.
+# Why: split_characters sometimes marks the empty slot right after the last letter
+# as "has a letter" (a little blur from the letter spills into it). The CNN then
+# guesses at a nearly blank slot, e.g. 'PIT CREQ' -> 'PIT CREQH' at 38-46 % sure,
+# while real letters are read at 99-100 % sure.
+MIN_CHARACTER_CONFIDENCE = 0.6
+
 # The CNN's 36 outputs, in the same order as in training:
 # letters A-Z are outputs 0-25, digits 0-9 are outputs 26-35
 ALL_CHARACTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
@@ -173,11 +180,17 @@ class ClueDetectorNode(Node):
         Runs the CNN on every slot that has a letter, in both lines at once.
 
         Inputs:  the two line dictionaries from split_characters.
-        Outputs: (top_text, bottom_text, lowest_confidence)
+        Outputs: (top_text, bottom_text, lowest_confidence, dropped_slots,
+                  faintest_kept_blue)
             top_text, bottom_text - one character per slot, ' ' for empty slots
                                     (so position k in the text = slot k)
             lowest_confidence     - the CNN's confidence (0-1) for its least sure
-                                    character on this board (1.0 if no letters)
+                                    character that was kept (1.0 if none)
+            dropped_slots         - one description per slot treated as empty because
+                                    the CNN was less sure than MIN_CHARACTER_CONFIDENCE,
+                                    e.g. 'bottom slot 8: H 42%, blue 5.1%'
+            faintest_kept_blue    - the lowest blue fraction (0-1) of any kept letter
+                                    (1.0 if none) - to compare with the dropped slots
         """
         # 1. Collect the prepared images of all letter slots, and remember where
         #    each one came from (which line, which slot)
@@ -197,6 +210,9 @@ class ClueDetectorNode(Node):
             [' '] * len(bottom_line['images']),
         ]
         lowest_confidence = 1.0
+        dropped_slots = []
+        faintest_kept_blue = 1.0
+        line_names = ['top', 'bottom']
 
         # 2. Run the CNN on all letter slots in one go (much faster than one by one).
         #    The result has one row per slot, each with 36 probabilities.
@@ -212,14 +228,29 @@ class ClueDetectorNode(Node):
                 best_class = int(np.argmax(probabilities))
                 confidence = float(probabilities[best_class])
 
+                # How much of this slot is letter-blue (what has_letter was based on)
+                blue_fraction = lines[line_number]['blue_fractions'][slot_number]
+
+                # Too unsure: most likely a nearly blank slot, so leave it as a space,
+                # and write down the details so we can see what kind of slot it was
+                if confidence < MIN_CHARACTER_CONFIDENCE:
+                    dropped_slots.append(
+                        line_names[line_number] + ' slot ' + str(slot_number) + ': ' +
+                        ALL_CHARACTERS[best_class] + ' ' + str(round(confidence * 100)) +
+                        '%, blue ' + str(round(blue_fraction * 100, 1)) + '%')
+                    continue
+
                 line_characters[line_number][slot_number] = ALL_CHARACTERS[best_class]
                 if confidence < lowest_confidence:
                     lowest_confidence = confidence
+                if blue_fraction < faintest_kept_blue:
+                    faintest_kept_blue = blue_fraction
 
         # 4. Turn the character lists into text
         top_text = ''.join(line_characters[0])
         bottom_text = ''.join(line_characters[1])
-        return top_text, bottom_text, lowest_confidence
+        return (top_text, bottom_text, lowest_confidence, dropped_slots,
+                faintest_kept_blue)
 
     def image_callback(self, image_message):
         """Runs once per camera frame: find the board, publish the debug picture and,
@@ -258,7 +289,8 @@ class ClueDetectorNode(Node):
 
             # Split the board into character slots, and read them with the CNN
             top_line, bottom_line = split_characters(straight_board)
-            top_text, bottom_text, lowest_confidence = self.read_slots(top_line, bottom_line)
+            (top_text, bottom_text, lowest_confidence, dropped_slots,
+             faintest_kept_blue) = self.read_slots(top_line, bottom_line)
 
             # Publish what was read: spaces at the end of each line are just
             # unused slots, so remove them ('MOTIVE' rather than 'MOTIVE     ')
@@ -271,6 +303,17 @@ class ClueDetectorNode(Node):
                 'Read on ' + self.current_camera + ' camera: ' + read_message.data +
                 '   (least sure character: ' + str(round(lowest_confidence * 100)) + '%)',
                 throttle_duration_sec=0.5)
+
+            # Every time an unsure slot is dropped (not throttled, so none are missed
+            # while we check the thresholds). Shows each dropped slot's guess,
+            # confidence and blue fraction, plus the faintest letter that was kept.
+            if len(dropped_slots) > 0:
+                self.get_logger().info(
+                    'Dropped ' + str(len(dropped_slots)) + ' unsure slot(s) on ' +
+                    self.current_camera + ' camera, read kept: ' + read_message.data +
+                    '   [' + ' | '.join(dropped_slots) + ']' +
+                    '   faintest kept letter: blue ' +
+                    str(round(faintest_kept_blue * 100, 1)) + '%')
 
             # Picture of the slots, with what the CNN read written above each slot
             slots_image = straight_board.copy()

@@ -93,8 +93,9 @@ MAX_GRID_SHIFT = 10
 SLOT_EDGE_HALF_WIDTH = 2
 
 # A slot counts as "has a letter" if at least this fraction of its pixels are
-# blue. Measured: letters 0.13-0.47, empty slots 0.00-0.012.
-MIN_LETTER_FRACTION = 0.03
+# blue. Measured: letters 0.13-0.47 (saved boards), 0.22+ live; empty slot next
+# to a letter (blur/Q-tail spill) 0.03-0.08 live (2026-11-29). 0.12 sits between.
+MIN_LETTER_FRACTION = 0.12
 
 # Size every slot image is resized to before it goes into the CNN.
 # Slots come out 50 or 51 px wide (rounded edges) and 100 px (top line) or
@@ -371,6 +372,9 @@ def cut_line_into_slots(board_bgr, letter_mask, line_y_range, usual_start_x,
         'has_letter' - list of slot_count True/False (False = space or unused)
         'boxes'      - list of (left, top, right, bottom) pixel boxes, for drawing
         'start_x'    - where the grid ended up starting
+        'blue_fractions' - list of slot_count numbers: fraction of each slot's
+                       pixels that are letter-blue (compared with
+                       MIN_LETTER_FRACTION to decide 'has_letter')
     """
     line_top, line_bottom = line_y_range
     line_mask = letter_mask[line_top:line_bottom, :]
@@ -382,6 +386,7 @@ def cut_line_into_slots(board_bgr, letter_mask, line_y_range, usual_start_x,
     slot_images = []
     slot_has_letter = []
     slot_boxes = []
+    slot_blue_fractions = []
 
     # 2. Cut out each slot and check whether it contains a letter
     for slot_number in range(slot_count):
@@ -399,6 +404,7 @@ def cut_line_into_slots(board_bgr, letter_mask, line_y_range, usual_start_x,
 
         slot_images.append(slot_image)
         slot_has_letter.append(has_letter)
+        slot_blue_fractions.append(blue_fraction)
         slot_boxes.append((slot_left, line_top, slot_right, line_bottom))
 
     return {
@@ -406,6 +412,7 @@ def cut_line_into_slots(board_bgr, letter_mask, line_y_range, usual_start_x,
         'has_letter': slot_has_letter,
         'boxes': slot_boxes,
         'start_x': start_x,
+        'blue_fractions': slot_blue_fractions,
     }
 
 
@@ -418,7 +425,7 @@ def split_characters(board_bgr):
         top_line    - clue type (SIZE, VICTIM, ...), TOP_LINE_SLOT_COUNT slots
         bottom_line - clue value, BOTTOM_LINE_SLOT_COUNT slots
         Each is a dictionary as returned by cut_line_into_slots:
-        'images', 'has_letter', 'boxes', 'start_x'.
+        'images', 'has_letter', 'boxes', 'start_x', 'blue_fractions'.
     """
     letter_mask = find_letter_mask(board_bgr)
 
