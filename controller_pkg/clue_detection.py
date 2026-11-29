@@ -96,6 +96,12 @@ SLOT_EDGE_HALF_WIDTH = 2
 # blue. Measured: letters 0.13-0.47, empty slots 0.00-0.012.
 MIN_LETTER_FRACTION = 0.03
 
+# Size every slot image is resized to before it goes into the CNN.
+# Slots come out 50 or 51 px wide (rounded edges) and 100 px (top line) or
+# 105 px (bottom line) tall, but the CNN needs every input to be the same size.
+CNN_SLOT_WIDTH = 50
+CNN_SLOT_HEIGHT = 105
+
 
 def find_blue_contours(photo_bgr):
     """
@@ -421,3 +427,24 @@ def split_characters(board_bgr):
     bottom_line = cut_line_into_slots(board_bgr, letter_mask, BOTTOM_LINE_Y_RANGE,
                                       BOTTOM_LINE_START_X, BOTTOM_LINE_SLOT_COUNT)
     return top_line, bottom_line
+
+
+def prepare_slot_for_cnn(slot_bgr):
+    """
+    Gets one slot image ready for the CNN. Used both when making the training
+    data and on the robot, so the CNN always sees images prepared the same way.
+
+    Input:  one slot image from split_characters (BGR, about 50 x 100-105 px).
+    Output: float32 array, CNN_SLOT_HEIGHT x CNN_SLOT_WIDTH x 3, values 0-1.
+            Colours stay in BGR order (OpenCV's order) - training and the
+            robot both use BGR, so they match.
+    """
+    # 1. Resize to the one size the CNN expects. cv2.resize takes (width, height).
+    resized_slot = cv2.resize(slot_bgr, (CNN_SLOT_WIDTH, CNN_SLOT_HEIGHT),
+                              interpolation=cv2.INTER_AREA)
+
+    # 2. Turn pixel values from whole numbers 0-255 into decimals 0-1
+    #    (same scaling as in the Lab 6 license plate reader)
+    prepared_slot = resized_slot.astype(np.float32) / 255.0
+
+    return prepared_slot
