@@ -15,6 +15,8 @@ from std_msgs.msg import String
 
 from controller_pkg.driving import teleport, DEFAULT_SPAWN_HEIGHT
 
+FIRST_STATE = 'SIGN1' # For starting at TELEPORT points. Set to SIGN1 for regular run
+
 # ---------------- Timings (seconds of sim time) ----------------
 STARTUP_WAIT = 2.5   # wait after launch before starting the timer
 READ_TIME = 0.25 # seconds to pause and read signs
@@ -27,12 +29,12 @@ TEAM_PASSWORD = 'MarLau'
 # (x [m], y [m], yaw [rad]) - recorded 2026-11-26 with `gz model -m my_robot -p`
 HOME_POSE = (-5.5, -2.5, math.pi / 2)            # start box, free respawn
 FIRST_SPAWN_POSE = (-0.575, 0.0, -math.pi / 2)     # first pink line past the truck -> clues 4, 6, 5
-SECOND_SPAWN_POSE = (4.1, 2.3, math.pi)        # tunnel at the mountain base -> clue 7
+SECOND_SPAWN_POSE = (4.1, 2.3, -3*math.pi/4)        # tunnel at the mountain base -> clue 7
 
 # ---------------- Loop rate ----------------
 CONTROL_PERIOD = 0.05   # seconds between control loop runs (20 Hz)
 
-# ---------------- Drive Segments ----------------
+# ---------------- Initial Drive Segments ----------------
 #Format: (Linear {m/s}, Angular {rad/s}, time {s})
 SIGN_1_DRIVE = (0.0, 0.0, 0.0) #Pause to read
 SIGN_2_DRIVE = (0.5, 0.0, 5.5) #Home y=-2.5 -> y=0.5
@@ -41,7 +43,21 @@ SIGN_4_DRIVE = (-0.5, 0.0, 3.2) # y=0 -> y=1.5
 SIGN_6_DRIVE = (0.6, 0.0, 5.4) # y=1.5 -> y=-1.7
 SIGN_5_DRIVE_1 = (0.5, 0.0, 1.2) # y=-1.7 -> y=-2.2
 SIGN_5_DRIVE_2 = (0.0, math.pi/4, 0.8) # Turn to Sign 5
-SIGN_7_DRIVE = (0.0, math.pi/4, 1.3) # Turn to Sign 7
+SIGN_7_DRIVE = (0.0, 0.0, 1.0) # Turn to Sign 7
+TUNNEL_TURN = (0.0, -math.pi/8, 2.1575) #Turn Back to Tunnel
+
+# ---------------- Mountain Drive Segments ----------------
+#Format: (Linear {m/s}, Angular {rad/s}, time {s})
+TUNNEL_DRIVE = (0.5, 0.0, 2.0)
+APEX1_DRIVE = (0.75, 0.0, 3.3)
+APEX1_TURN = (0.5, math.pi/2, 0.9)
+APEX2_DRIVE = (1.0, 0.0, 2.15)
+APEX2_TURN = (0.5, math.pi/2, 0.96)
+APEX3_DRIVE = (1.0, 0.0, 1.45)
+APEX3_TURN = (0.5, math.pi/2, 0.9)
+APEX4_DRIVE = (1.0, 0.0, 1.25)
+TOP_TURN = (0.5, math.pi/2, 1.125)
+TOP_APPROACH = (0.5, 0.0, 0.85)
 
 class StateMachineNode(Node):
 
@@ -164,14 +180,14 @@ class StateMachineNode(Node):
             if self.time_in_state() >= STARTUP_WAIT:
                 self.start_timer()
                 self.select_camera('front')
-                self.change_state('SIGN1')
+                self.change_state(FIRST_STATE)
 
         # ------------------------------------------- #
 
         elif self.state == 'SIGN1':
             linv, angv, dur = SIGN_1_DRIVE
                                 
-            if self.time_in_state() < READ_TIME + 2.0:
+            if self.time_in_state() < READ_TIME + 4.0:
                 self.stop()
 
             else:
@@ -288,12 +304,102 @@ class StateMachineNode(Node):
                 self.stop()
 
             else:
-                self.stop()
-                self.stop_timer()
-                self.change_state('DONE')
+                self.change_state('TUNNEL')
 
         # ------------------------------------------- #
 
+        elif self.state == 'TUNNEL':
+            linv_t, angv_t, dur_t = TUNNEL_TURN
+            linv_d, angv_d, dur_d = TUNNEL_DRIVE
+            if self.time_in_state() < dur_t:
+                self.drive(linv_t, angv_t)
+
+            elif self.time_in_state() < dur_t + 1.0:
+                self.stop()
+
+            elif self.time_in_state() < dur_t + dur_d + 1.0:
+                self.drive(linv_d, angv_d)
+
+            else:
+                self.change_state('APEX1')
+
+        # ------------------------------------------- #
+        # ------------- MOUNTAIN DRIVING ------------ #
+
+        elif self.state == 'APEX1':
+            linv_d, angv_d, dur_d = APEX1_DRIVE
+            linv_t, angv_t, dur_t = APEX1_TURN
+
+            if self.time_in_state() < dur_d:
+                self.drive(linv_d, angv_d)
+
+            elif self.time_in_state() < dur_d + dur_t:
+                self.drive(linv_t, angv_t)
+
+            else:
+                self.change_state('APEX2')
+
+        # ------------------------------------------- #
+
+        elif self.state == 'APEX2':
+            linv_d, angv_d, dur_d = APEX2_DRIVE
+            linv_t, angv_t, dur_t = APEX2_TURN
+
+            if self.time_in_state() < dur_d:
+                self.drive(linv_d, angv_d)
+
+            elif self.time_in_state() < dur_d + dur_t:
+                self.drive(linv_t, angv_t)
+
+            else:
+                self.change_state('APEX3')
+
+        # ------------------------------------------- #
+
+        elif self.state == 'APEX3':
+            linv_d, angv_d, dur_d = APEX3_DRIVE
+            linv_t, angv_t, dur_t = APEX3_TURN
+
+            if self.time_in_state() < dur_d:
+                self.drive(linv_d, angv_d)
+
+            elif self.time_in_state() < dur_d + dur_t:
+                self.drive(linv_t, angv_t)
+
+            else:
+                self.change_state('APEX4')
+
+
+        # ------------------------------------------- #
+
+        elif self.state == 'APEX4':
+            linv_d, angv_d, dur_d = APEX4_DRIVE
+            linv_t, angv_t, dur_t = TOP_TURN
+
+            if self.time_in_state() < dur_d:
+                self.drive(linv_d, angv_d)
+
+            elif self.time_in_state() < dur_d + dur_t:
+                self.drive(linv_t, angv_t)
+
+            else:
+                self.change_state('TOP')
+
+        # ------------------------------------------- #
+
+        elif self.state == 'TOP':
+            linv, angv, dur = TOP_APPROACH
+
+            if self.time_in_state() < dur:
+                self.drive(linv, angv)
+
+            else:
+                self.change_state('DONE')
+                self.stop_timer()
+
+
+        # ------------------------------------------- #
+        
         elif self.state == 'DONE':
             # Run is over. Keep the robot still and do nothing else.
             self.stop()
