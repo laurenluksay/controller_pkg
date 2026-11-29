@@ -1,0 +1,2 @@
+TEAM_NAME = 'Team11'
+TEAM_PASSWORD = 'MarLau'
