@@ -46,6 +46,14 @@ def generate_launch_description():
         output='screen',
     )
 
+    score_publisher = Node(
+        package='controller_pkg',
+        executable='score_publisher_node',
+        name='score_publisher_node',
+        parameters=[{'use_sim_time': True}],
+        output='screen',
+    )
+
     state_machine = Node(
         package='controller_pkg',
         executable='state_machine_node',
@@ -60,4 +68,5 @@ def generate_launch_description():
         camera_selector,
         state_machine,
         clue_detector,
+        score_publisher,
     ])
