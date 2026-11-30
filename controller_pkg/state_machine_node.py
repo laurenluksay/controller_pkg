@@ -42,7 +42,7 @@ CONTROL_PERIOD = 0.05   # seconds between control loop runs (20 Hz)
 #Format: (Linear {m/s}, Angular {rad/s}, time {s})
 SIGN_1_DRIVE = (0.0, 0.0, 0.0) #Pause to read
 SIGN_2_DRIVE = (0.5, 0.0, 5.5) #Home y=-2.5 -> y=0.5
-SIGN_3_DRIVE = (0.5, 0.0, 2.6) # y=0.5 -> y=1.5
+SIGN_3_DRIVE = (0.1, 0.0, 13.0) # y=0.5 -> y=1.5
 SIGN_4_DRIVE = (-0.5, 0.0, 3.2) # y=0 -> y=1.5
 SIGN_6_DRIVE = (0.6, 0.0, 5.4) # y=1.5 -> y=-1.7
 SIGN_5_DRIVE_1 = (0.5, 0.0, 1.2) # y=-1.7 -> y=-2.2
@@ -58,9 +58,9 @@ APEX1_TURN = (0.5, math.pi/2, 0.9)
 APEX2_DRIVE = (1.0, 0.0, 2.15)
 APEX2_TURN = (0.5, math.pi/2, 0.96)
 APEX3_DRIVE = (1.0, 0.0, 1.45)
-APEX3_TURN = (0.5, math.pi/2, 0.9)
+APEX3_TURN = (0.5, math.pi/2, 1.0)
 APEX4_DRIVE = (1.0, 0.0, 1.2)
-TOP_TURN = (0.5, math.pi/2, 1.15)
+TOP_TURN = (0.5, math.pi/2, 1.05)
 TOP_APPROACH = (0.5, 0.0, 0.85)
 
 class StateMachineNode(Node):
@@ -197,6 +197,13 @@ class StateMachineNode(Node):
         decides when to move to the next state.
         """
         if self.state == 'STARTUP':
+            # The node was created before the sim clock arrived, so state_start_time
+            # was 0 (sim time). Start counting from the first real clock reading,
+            # otherwise the timeout below fires immediately.
+            if self.state_start_time.nanoseconds == 0:
+                self.state_start_time = self.get_clock().now()
+                return
+
             # Wait so publishers finish connecting, then start the run
             if self.time_in_state() >= STARTUP_WAIT and self.detector_ready or self.time_in_state() >= DETECTOR_TIMEOUT:
                 if not self.detector_ready:
