@@ -32,6 +32,7 @@ setup(
             'camera_selector_node = controller_pkg.camera_selector_node:main',
             'state_machine_node = controller_pkg.state_machine_node:main',
             'clue_detector_node = controller_pkg.clue_detector_node:main',
+            'score_publisher_node = controller_pkg.score_publisher_node:main',
         ],
     },
 )
