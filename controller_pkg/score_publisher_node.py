@@ -47,6 +47,11 @@ CLUE_LOCATION_BY_TYPE = {
 # that was half hidden (e.g. 'CR') doesn't, so it can't spoil a vote.
 MIN_TYPE_SIMILARITY = 0.6
 
+# If fewer than this many reads come in while the robot is stopped at a sign,
+# they are too few to trust on their own, so the vote falls back to using the
+# driving reads too (a noisy vote is better than sending nothing)
+MIN_STOPPED_READS = 5
+
 
 class ScorePublisherNode(Node):
 
@@ -63,11 +68,17 @@ class ScorePublisherNode(Node):
 
         # Reads whose top line didn't match any clue type (counted for the log)
         self.ignored_read_count = 0
+        # Reads set aside when the robot stopped at a sign (only for signs the state
+        # machine sends on /sign_reading_start - currently just sign 2):
+        # {2: ['PITCRE', 'PITCREQ', ...]}
+        self.driving_reads_by_location = {}
 
         self.read_subscriber = self.create_subscription(
             String, '/clue_detector/read', self.read_callback, 10)
         self.sign_done_subscriber = self.create_subscription(
             Int32, '/sign_done', self.sign_done_callback, 10)
+        self.sign_reading_start_subscriber = self.create_subscription(
+            Int32, '/sign_reading_start', self.sign_reading_start_callback, 10)
         self.score_publisher = self.create_publisher(String, '/score_tracker', 10)
 
         self.get_logger().info('Score publisher started')
@@ -116,6 +127,26 @@ class ScorePublisherNode(Node):
 
         self.reads_by_location[location].append(value_no_spaces)
 
+    def sign_reading_start_callback(self, message):
+        """Runs when the robot has stopped at a sign: sets aside the driving reads."""
+        location = message.data
+
+        if location not in self.reads_by_location:
+            self.get_logger().warn('Unknown clue number on /sign_reading_start: ' + str(location))
+            return
+        if location in self.sent_locations:
+            return
+
+        # Move the reads so far (taken while driving, often far away and blurry)
+        # out of the vote, and start an empty list for the reads taken while stopped
+        self.driving_reads_by_location[location] = self.reads_by_location[location]
+        self.reads_by_location[location] = []
+
+        self.get_logger().info(
+            'Clue ' + str(location) + ': robot stopped, set aside ' +
+            str(len(self.driving_reads_by_location[location])) + ' driving reads')
+    
+
     def sign_done_callback(self, message):
         """Runs when the state machine finishes a sign: votes and sends that clue."""
         location = message.data
@@ -128,6 +159,15 @@ class ScorePublisherNode(Node):
             return
 
         reads = self.reads_by_location[location]
+
+        # Safety net: if this sign was read while stopped but got too few stopped
+        # reads, add the driving reads back in so there is still something to vote on
+        if location in self.driving_reads_by_location and len(reads) < MIN_STOPPED_READS:
+            driving_reads = self.driving_reads_by_location[location]
+            self.get_logger().warn(
+                'Clue ' + str(location) + ': only ' + str(len(reads)) +
+                ' stopped reads, using the ' + str(len(driving_reads)) + ' driving reads too')
+            reads = reads + driving_reads
 
         # No reads at all: nothing to send (a wrong guess scores the same as no guess)
         if len(reads) == 0:

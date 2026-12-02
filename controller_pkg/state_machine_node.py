@@ -23,6 +23,8 @@ FIRST_STATE = 'SIGN1' # For starting at TELEPORT points. Set to SIGN1 for regula
 # ---------------- Timings (seconds of sim time) ----------------
 STARTUP_WAIT = 2.5   # wait after launch before starting the timer
 READ_TIME = 1.5 # seconds to pause and read signs
+SIGN2_SETTLE_TIME = 0.3 # after stopping at sign 2, wait this long before counting reads (lets the last moving frames clear the detector)
+SIGN2_READ_TIME = 3.0   # total pause at sign 2 - longer than READ_TIME so there are plenty of stopped reads to vote on
 TERMINATION_WAIT = 2.0  # Wait after reading final sign to terminate program
 DETECTOR_TIMEOUT = 20.0 # Allows robot to run without sign reading in case the detector crashes
 
@@ -73,6 +75,7 @@ class StateMachineNode(Node):
         self.camera_select_publisher = self.create_publisher(String, '/camera_select', 10)
         self.score_publisher = self.create_publisher(String, '/score_tracker', 10)
         self.sign_done_publisher = self.create_publisher(Int32, '/sign_done', 10)
+        self.sign_reading_start_publisher = self.create_publisher(Int32, '/sign_reading_start', 10)
         self.detector_subscriber = self.create_subscription(
             Image, '/clue_detector/debug_image', 
             self.detector_image_callback, qos_profile_sensor_data)
@@ -82,6 +85,7 @@ class StateMachineNode(Node):
         self.state_start_time = self.get_clock().now()   # sim time, because use_sim_time is on
         self.timer_stopped = False
         self.detector_ready = False
+        self.sign2_reading_started = False   # True once /sign_reading_start 2 has been sent
 
         # Control loop: runs every CONTROL_PERIOD seconds of sim time
         self.control_timer = self.create_timer(CONTROL_PERIOD, self.control_loop)
@@ -114,6 +118,19 @@ class StateMachineNode(Node):
         sign_read.data = int(clue_number)
         self.sign_done_publisher.publish(sign_read)
         self.get_logger().info('Finished reading sign ' + str(clue_number))
+
+    def send_sign_reading_start(self, clue_number):
+        """
+        Tells the score publisher that the robot has stopped at a sign, so only
+        reads from now on are used in that sign's vote.
+
+        Inputs:
+            clue_number: the sign the robot has stopped at, ex. 2
+        """
+        reading_start = Int32()
+        reading_start.data = int(clue_number)
+        self.sign_reading_start_publisher.publish(reading_start)
+        self.get_logger().info('Started stopped reading of sign ' + str(clue_number))
 
     def detector_image_callback(self, msg):
         if not self.detector_ready:
@@ -231,9 +248,16 @@ class StateMachineNode(Node):
             linv, angv, dur = SIGN_2_DRIVE
             if self.time_in_state() < dur:
                 self.drive(linv, angv)
-            
-            elif self.time_in_state() < dur + READ_TIME:
+
+            elif self.time_in_state() < dur + SIGN2_READ_TIME:
                 self.stop()
+
+                # Once the robot has been stopped for SIGN2_SETTLE_TIME, tell the score
+                # publisher to only use reads from now on (blurry far-away reads from
+                # driving are set aside). Sent only once.
+                if self.time_in_state() >= dur + SIGN2_SETTLE_TIME and not self.sign2_reading_started:
+                    self.send_sign_reading_start(2)
+                    self.sign2_reading_started = True
 
             else:
                 self.send_sign_done(2)
